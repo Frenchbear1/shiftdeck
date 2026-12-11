@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeLiveFlights, toLiveFlight } from "../worker/live-flight-data.ts";
 import { addAbeBoardFlights, matchLiveFlight } from "../app/live-flights.ts";
-import { mergeAbeBoard, parseAbeAlerts, parseAbeBoard } from "../worker/abe-flight-board.ts";
+import { mergeAbeBoard, parseAbeAlerts, parseAbeBoard, trackBoardChanges } from "../worker/abe-flight-board.ts";
 
 // Times below are written for the home airport (Allentown).
 process.env.TZ = "America/New_York";
@@ -104,7 +104,9 @@ test("reads ABE arrivals and departures across midnight in Eastern time", () => 
 
 test("uses new ABE status with existing AeroAPI details and shows unmatched board flights", () => {
   const fetchedAt = Date.parse("2026-07-29T23:00:00Z");
-  const board = parseAbeBoard({ code: "ok", arrivals: abeRow("178", "7:27 PM", "St Petersburg", "cancelled", "Cancelled"), departures: "" }, fetchedAt);
+  // The board moved it from gate 4 to 11 and cancelled it after the refresh.
+  const board = parseAbeBoard({ code: "ok", arrivals: abeRow("178", "7:27 PM", "St Petersburg", "cancelled", "Cancelled"), departures: "" }, fetchedAt)
+    .map((flight) => trackBoardChanges(flight, { ...flight, gate: "4", cancelled: false }, fetchedAt));
   const flights = mergeAbeBoard([toLiveFlight(aeroArrival, "arrival")], { fetchedAt, data: board }, fetchedAt - 60_000);
   assert.equal(flights.length, 1);
   assert.equal(flights[0].cancelled, true);
@@ -116,6 +118,33 @@ test("uses new ABE status with existing AeroAPI details and shows unmatched boar
   assert.equal(matchLiveFlight(flight, flight.start, live)?.label, "Cancelled");
   assert.equal(addAbeBoardFlights([flight], "2026-07-29", live).length, 1);
   assert.equal(addAbeBoardFlights([], "2026-07-30", live).length, 0);
+});
+
+test("after a FlightAware refresh, the board only adds later gate changes, cancellations and arrivals", () => {
+  const refreshedAt = Date.parse("2026-07-29T23:00:00Z");
+  const boardAt = refreshedAt + 5 * 60_000;
+  const aero = [toLiveFlight(aeroArrival, "arrival")];
+  // Same flight on the board with a different time and gate it has always shown.
+  const board = parseAbeBoard({ code: "ok", arrivals: abeRow("178", "7:27 PM", "St Petersburg", "8-15-PM", "8:15 PM"), departures: "" }, boardAt)
+    .map((flight) => ({ ...flight, gate: "11" }))
+    .map((flight) => trackBoardChanges(flight, { ...flight }, boardAt));
+  const [kept] = mergeAbeBoard(aero, { fetchedAt: boardAt, data: board }, refreshedAt);
+  assert.equal(kept.gate, "4");
+  assert.equal(kept.estimated, "2026-07-30T00:12:00Z");
+  assert.equal(kept.status, "En Route / Delayed");
+  assert.equal(kept.cancelled, false);
+
+  // A gate change the board posts after the refresh does win.
+  const moved = board.map((flight) => trackBoardChanges({ ...flight, gate: "12" }, flight, boardAt + 60_000));
+  assert.equal(mergeAbeBoard(aero, { fetchedAt: boardAt + 60_000, data: moved }, refreshedAt)[0].gate, "12");
+
+  // A board gate fills in when FlightAware has none.
+  const noGate = [{ ...aero[0], gate: null }];
+  assert.equal(mergeAbeBoard(noGate, { fetchedAt: boardAt, data: board }, refreshedAt)[0].gate, "11");
+
+  // A cancellation from before the refresh doesn't override FlightAware.
+  const oldCancel = board.map((flight) => ({ ...flight, cancelled: true, cancelledAt: refreshedAt - 60_000 }));
+  assert.equal(mergeAbeBoard(aero, { fetchedAt: boardAt, data: oldCancel }, refreshedAt)[0].cancelled, false);
 });
 
 test("reads plain-text airport alerts and keeps only HTTPS source links", () => {

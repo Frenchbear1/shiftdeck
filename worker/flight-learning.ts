@@ -347,7 +347,7 @@ export async function collectFlightLearning(db: CalendarDatabase | undefined, no
     });
     if (due.length) {
       const [{ snapshot: latest, stale }, wind, history] = await Promise.all([
-        getSnapshot(now),
+        getSnapshot(now, db),
         currentWind(db, now),
         loadHistory(db),
       ]);

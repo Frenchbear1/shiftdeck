@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px/1.4 system-ui, sans-serif; width: 290px; margin: 12px; color: #111; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; justify-content: space-between; margin: 3px 0; }
+  .row span:last-child { font-weight: 600; }
+  #state { padding: 8px; border-radius: 8px; margin: 8px 0; background: #f3f4f6; }
+  #state.ok { background: #dcfce7; } #state.bad { background: #fee2e2; } #state.warn { background: #fef3c7; }
+  label { display: block; margin-top: 10px; font-size: 12px; color: #444; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 3px; border: 1px solid #ccc; border-radius: 6px; }
+  button { margin-top: 10px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+  button.plain { background: #e5e7eb; color: #111; }
+  details { margin-top: 10px; }
+</style>
+</head>
+<body>
+  <h1>ShiftDeck Feeder</h1>
+  <div id="state">Loading…</div>
+  <div class="row"><span>Last upload</span><span id="last">—</span></div>
+  <div class="row"><span>Planes sent</span><span id="planes">—</span></div>
+  <div class="row"><span>Allegiant in the air</span><span id="allegiant">—</span></div>
+  <button id="open">Open adsb.lol (all ABE routes)</button>
+  <button id="pause" class="plain">Pause</button>
+  <details id="setup">
+    <summary>Setup</summary>
+    <label>Feed key<input id="key" type="password" autocomplete="off"></label>
+    <label>ShiftDeck address<input id="url" type="text"></label>
+    <button id="save" class="plain">Save</button>
+  </details>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -58,6 +58,18 @@ export function toPlanes(aircraft: RawAircraft[]): Plane[] {
     }));
 }
 
+/** Turns an upload from the ShiftDeck Feeder extension into map planes; throws if it isn't one. */
+export function planesFromUpload(data: unknown, limit = 10_000): Plane[] {
+  const aircraft = (data as { aircraft?: unknown } | null)?.aircraft;
+  if (!Array.isArray(aircraft)) throw new Error("No aircraft list");
+  const valid = aircraft.filter(
+    (plane): plane is RawAircraft =>
+      typeof plane === "object" && plane !== null &&
+      Number.isFinite((plane as RawAircraft).lat) && Number.isFinite((plane as RawAircraft).lon),
+  );
+  return toPlanes(valid.slice(0, limit));
+}
+
 /**
  * OpenSky's state vectors (arrays, metric units) in the same shape as the
  * other networks' aircraft: [icao24, callsign, country, time_position,
