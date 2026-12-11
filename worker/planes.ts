@@ -24,8 +24,8 @@
  *   errors or times out is skipped for 20 seconds.
  * - If every network fails, the last good snapshot is served (marked stale)
  *   for up to 3 minutes instead of an empty map.
- * - While David's computer is sending planes (the ShiftDeck Feeder extension,
- *   see live-feed.ts), those are used first and the networks aren't asked.
+ * - While David's computer is sending Allegiant planes (the ShiftDeck Feeder
+ *   extension, see live-feed.ts), they're laid over the networks' planes.
  */
 import { CalendarDatabase, corsHeaders, json } from "./calendar-service";
 import { feedAgeSeconds, FeedEnvironment, handleFeedUpload, readFeed } from "./live-feed";
@@ -135,19 +135,39 @@ async function fetchSnapshot(now: number): Promise<Snapshot | null> {
   };
 }
 
-export const COMPUTER_SOURCE = "adsb.lol (your computer)";
+export const COMPUTER_SOURCE = "your computer";
 
-/** One shared snapshot per data center (Cache API) and per isolate (memory). */
+/**
+ * The shared snapshot, with the Allegiant planes from David's computer (when
+ * it's sending) laid over the networks' planes: they're fresher and reach
+ * past 250 nm, out to Denver and Florida.
+ */
 export async function getSnapshot(
   now: number,
   db?: CalendarDatabase,
 ): Promise<{ snapshot: Snapshot | null; stale: boolean }> {
-  // The computer's feed comes first whenever it's fresh.
-  const feed = db ? await readFeed(db, now).catch((error) => {
-    console.error("Computer feed unreadable:", error);
-    return null;
-  }) : null;
-  if (feed) return { snapshot: { at: feed.receivedAt, source: COMPUTER_SOURCE, planes: feed.planes }, stale: false };
+  const [network, feed] = await Promise.all([
+    getNetworkSnapshot(now),
+    db ? readFeed(db, now).catch((error) => {
+      console.error("Computer feed unreadable:", error);
+      return null;
+    }) : null,
+  ]);
+  if (!feed) return network;
+  const fromComputer = new Set(feed.planes.map((plane) => plane.hex.toLowerCase()));
+  const base = network.snapshot;
+  return {
+    snapshot: {
+      at: base && !network.stale ? Math.max(base.at, feed.receivedAt) : feed.receivedAt,
+      source: base ? `${COMPUTER_SOURCE} + ${base.source}` : COMPUTER_SOURCE,
+      planes: [...feed.planes, ...(base?.planes ?? []).filter((plane) => !fromComputer.has(plane.hex.toLowerCase()))],
+    },
+    stale: false,
+  };
+}
+
+/** One shared snapshot per data center (Cache API) and per isolate (memory). */
+async function getNetworkSnapshot(now: number): Promise<{ snapshot: Snapshot | null; stale: boolean }> {
   if (memory && now - memory.at < SNAPSHOT_MS) return { snapshot: memory, stale: false };
   const cache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
   let saved: Snapshot | null = null;

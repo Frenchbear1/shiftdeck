@@ -1,12 +1,9 @@
-// Runs inside the adsb.lol page. Every 15 seconds it reads the planes the map
-// already has loaded (tar1090 keeps them in g.planes) and hands them to
-// bridge.js. It never asks adsb.lol for anything itself.
+// Runs inside the adsb.lol page. Every 15 seconds it reads the Allegiant
+// planes the map already has loaded (tar1090 keeps them in g.planes), wherever
+// they are, and hands them to bridge.js. It never asks adsb.lol for anything.
 (() => {
   const SEND_EVERY_MS = 15_000;
-  const ABE = { lat: 40.652363, lon: -75.440406 };
-  /** Every plane this close to ABE is sent, for the map. */
-  const NEAR_NM = 250;
-  /** Allegiant planes are sent wherever they are (Denver, Florida, ...). */
+  /** Only Allegiant planes are sent; the map's other planes come from the networks. */
   const ALLEGIANT = /^AAY\d/;
 
   // The map stops updating when its tab is hidden. Tell it it's always shown.
@@ -19,12 +16,6 @@
     // Not fatal: the popup warns if the map stops changing.
   }
 
-  const distanceNm = (lat1, lon1, lat2, lon2) => {
-    const rad = Math.PI / 180;
-    const a = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 +
-      Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
-    return 3440.065 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
-  };
   const num = (value) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 
   const mapState = () => {
@@ -44,7 +35,6 @@
     const all = state ? state.planesOrdered || Object.values(state.planes || {}) : null;
     if (!Array.isArray(all)) return { ready: false };
     const aircraft = [];
-    let allegiant = 0;
     for (const plane of all) {
       const position = plane && plane.position;
       if (!Array.isArray(position) || position.length < 2) continue;
@@ -54,9 +44,7 @@
       const seenPos = num(plane.seen_pos) ?? 0;
       if (seenPos > 60) continue;
       const callsign = typeof plane.flight === "string" ? plane.flight.trim() : "";
-      const isAllegiant = ALLEGIANT.test(callsign);
-      if (!isAllegiant && distanceNm(ABE.lat, ABE.lon, lat, lon) > NEAR_NM) continue;
-      if (isAllegiant) allegiant += 1;
+      if (!ALLEGIANT.test(callsign)) continue;
       const altitude = plane.altitude === "ground" || plane.alt_baro === "ground" ? "ground" : num(plane.alt_baro) ?? num(plane.altitude);
       aircraft.push({
         hex: plane.icao,
@@ -73,7 +61,7 @@
       });
     }
     // If no plane moved since last time, the map has stopped updating.
-    const fingerprint = aircraft.slice(0, 50).map((plane) => `${plane.hex}${plane.lat}${plane.lon}`).join();
+    const fingerprint = all.slice(0, 50).map((plane) => `${plane && plane.icao}${plane && plane.position}`).join();
     const now = Date.now();
     if (fingerprint !== lastFingerprint) {
       lastFingerprint = fingerprint;
@@ -82,7 +70,7 @@
     return {
       ready: true,
       aircraft,
-      allegiant,
+      allegiant: aircraft.length,
       loaded: all.length,
       frozenSeconds: Math.round((now - unchangedSince) / 1000),
     };

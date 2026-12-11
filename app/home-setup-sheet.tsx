@@ -10,6 +10,8 @@ import { SheetClose } from "./sheet-tools";
 export type HomeSetup = {
   flightApp: "flightaware" | "flightradar24";
   flightTime: "gate" | "landing";
+  /** Where flight times come from besides FlightAware refreshes. */
+  flightSource: "board" | "live";
   order: HomeTile[];
   menu: QuickMenuStyle;
 };
@@ -78,6 +80,16 @@ export function HomeSetupSheet({ value, onSave, onClose }: {
         </header>
         <div className="sheet-scroll">
           <Group icon={<Plane />} title="Flights">
+            <span className="setup-label">Flight times</span>
+            <Options
+              label="Where flight times come from"
+              value={draft.flightSource}
+              onChange={(flightSource) => edit({ flightSource })}
+              options={[
+                { value: "board", title: "ABE board + FlightAware", detail: "Board every 5 min; a FlightAware refresh wins" },
+                { value: "live", title: "Live + FlightAware", detail: "adsb.lol tracking and your FlightAware refreshes only" },
+              ]}
+            />
             <span className="setup-label">Arrival time</span>
             <Options
               label="Arrival time shown in Flights"

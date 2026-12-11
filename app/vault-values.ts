@@ -10,7 +10,7 @@ import { values, type Values, type Vault } from "./vault-data.ts";
 /** Settings that follow you (not the theme, which is per device, or your name, which the server keeps). */
 export const SYNCED_PREFS = [
   "title", "alerts", "location", "locationLat", "locationLon", "notes",
-  "homeAirport", "airline", "flightApp", "flightTime", "flightAlerts",
+  "homeAirport", "airline", "flightApp", "flightTime", "flightSource", "flightAlerts",
 ] as const;
 
 export function pickSyncedPrefs<T extends object>(prefs: T): Record<string, unknown> {

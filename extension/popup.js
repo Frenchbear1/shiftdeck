@@ -1,6 +1,6 @@
 const DEFAULT_URL = "https://shiftdeck-calendar.frenchbear1.workers.dev/api/planes/feed";
-// Centered so the map shows ABE, Denver and South Florida together.
-const MAP_URL = "https://adsb.lol/?lat=35.5&lon=-89&zoom=5&hideSidebar";
+// The whole US, so every Allegiant flight is on the map.
+const MAP_URL = "https://adsb.lol/?lat=38&lon=-96&zoom=4&hideSidebar";
 const $ = (id) => document.getElementById(id);
 
 const ago = (time) => {
@@ -41,7 +41,7 @@ async function render() {
   box.textContent = text;
   box.className = tone;
   $("last").textContent = ago(data.lastUploadAt);
-  $("planes").textContent = status ? `${status.planes} of ${status.loaded} loaded` : "—";
+  $("planes").textContent = status ? String(status.loaded) : "—";
   $("allegiant").textContent = status ? String(status.allegiant) : "—";
   $("pause").textContent = data.paused ? "Resume" : "Pause";
   if (document.activeElement !== $("key")) $("key").value = data.key;
@@ -49,7 +49,18 @@ async function render() {
   if (!data.key) $("setup").open = true;
 }
 
-$("open").addEventListener("click", () => chrome.tabs.create({ url: MAP_URL }));
+// Its own window, so it can stay on screen while you use the rest of the browser.
+// If one is already open, that window comes to the front instead.
+$("open").addEventListener("click", async () => {
+  const [open] = await chrome.tabs.query({ url: "https://adsb.lol/*" });
+  if (open) {
+    await chrome.windows.update(open.windowId, { focused: true, state: "normal" });
+    await chrome.tabs.update(open.id, { active: true });
+  } else {
+    await chrome.windows.create({ url: MAP_URL, type: "normal", width: 1100, height: 750, focused: true });
+  }
+  window.close();
+});
 $("pause").addEventListener("click", async () => {
   const { paused } = await chrome.storage.local.get({ paused: false });
   await chrome.storage.local.set({ paused: !paused });

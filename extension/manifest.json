@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ShiftDeck Feeder",
-  "version": "1.0.0",
-  "description": "Sends the planes on your open adsb.lol map to ShiftDeck every 15 seconds.",
+  "version": "1.1.0",
+  "description": "Sends the Allegiant planes on your open adsb.lol map to ShiftDeck every 15 seconds.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://adsb.lol/*",

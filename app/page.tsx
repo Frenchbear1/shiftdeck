@@ -240,6 +240,8 @@ type Preferences = {
   flightApp: FlightApp;
   /** Arrival times in Flights: at the gate, or landing (touchdown). */
   flightTime: "gate" | "landing";
+  /** "live": no ABE board, just adsb.lol tracking and FlightAware refreshes. */
+  flightSource: "board" | "live";
   flightAlerts: FlightAlertPrefs;
 };
 
@@ -364,6 +366,7 @@ const DEFAULT_PREFS: Preferences = {
   airline: "Allegiant",
   flightApp: "flightaware",
   flightTime: "gate",
+  flightSource: "board",
   flightAlerts: DEFAULT_FLIGHT_ALERTS,
 };
 
@@ -1060,7 +1063,7 @@ export default function HomePage() {
   const [backgroundHydrated, setBackgroundHydrated] = useState(false);
   const [clockNow, setClockNow] = useState(() => new Date());
   const liveFlights = useLiveFlights(
-    calendarServiceUrl(`/api/flights/live?airport=${DEFAULT_PREFS.homeAirport}`),
+    calendarServiceUrl(`/api/flights/live?airport=${DEFAULT_PREFS.homeAirport}${prefs.flightSource === "live" ? "&board=0" : ""}`),
   );
   const airportAlerts = liveFlights.live?.airportAlerts;
   // Flight learning (the owner's screen) loads in the background so it opens complete.
@@ -1228,6 +1231,7 @@ export default function HomePage() {
             flightApp:
               saved.flightApp === "flightradar24" ? "flightradar24" : "flightaware",
             flightTime: saved.flightTime === "landing" ? "landing" : "gate",
+            flightSource: saved.flightSource === "live" ? "live" : "board",
             flightAlerts: readFlightAlerts(saved.flightAlerts),
           };
           if (resetDefaults) {
@@ -4797,13 +4801,13 @@ export default function HomePage() {
 
       {homeSetupOpen && (
         <HomeSetupSheet
-          value={{ flightApp: prefs.flightApp, flightTime: prefs.flightTime, order: homeOrder, menu: quickMenu }}
+          value={{ flightApp: prefs.flightApp, flightTime: prefs.flightTime, flightSource: prefs.flightSource, order: homeOrder, menu: quickMenu }}
           onClose={() => {
             setHomeSetupOpen(false);
             setSettingsOpen(true);
           }}
           onSave={(next) => {
-            savePrefs({ flightApp: next.flightApp, flightTime: next.flightTime });
+            savePrefs({ flightApp: next.flightApp, flightTime: next.flightTime, flightSource: next.flightSource });
             saveHomeOrder(next.order);
             saveQuickMenu(next.menu);
             setHomeSetupOpen(false);

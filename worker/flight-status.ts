@@ -163,12 +163,14 @@ export async function handleFlightStatusRequest(
   }
   const airport = /^[A-Z]{3}$/.test(raw) ? `K${raw}` : raw;
   const isAbe = airport === ABE_BOARD_AIRPORT;
+  // board=0: the phone chose live tracking + FlightAware refreshes only.
+  const useBoard = isAbe && url.searchParams.get("board") !== "0";
   if (!env.AEROAPI_KEY && !isAbe) return json(request, { enabled: false, flights: [] });
   if (request.method !== (isRefresh ? "POST" : "GET")) return json(request, { error: "Method not allowed" }, 405);
 
   const now = Date.now();
   const [board, alerts] = isAbe
-    ? await Promise.all([readAbeBoard(db), readAbeAlerts(db)])
+    ? await Promise.all([useBoard ? readAbeBoard(db) : null, readAbeAlerts(db)])
     : [null, null];
   const reply = async (
     payload: CachePayload | null,
