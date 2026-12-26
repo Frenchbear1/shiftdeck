@@ -11,7 +11,6 @@ import { handlePlanesRequest } from "./planes";
 import { handleSwapRequest } from "./swap-requests";
 import { deleteExpiredShares, handleShareRequest } from "./shares";
 import { deleteExpiredPosts, handlePeopleRequest } from "./people";
-import { deleteOldFeed, FeedEnvironment } from "./live-feed";
 import { ABE_BOARD_CRON, refreshAbeAlerts, refreshAbeBoard } from "./abe-flight-board";
 import {
   handlePushRequest,
@@ -20,7 +19,7 @@ import {
 } from "./push-service";
 import { sendFlightAlerts } from "./flight-alerts";
 
-interface Env extends PushEnvironment, FlightStatusEnvironment, FeedEnvironment {
+interface Env extends PushEnvironment, FlightStatusEnvironment {
   DB: CalendarDatabase;
 }
 
@@ -32,7 +31,7 @@ const worker = {
     if (liveResponse) return liveResponse;
     const learningResponse = await handleLearningRequest(request, env.DB);
     if (learningResponse) return learningResponse;
-    const planesResponse = await handlePlanesRequest(request, env.DB, env);
+    const planesResponse = await handlePlanesRequest(request);
     if (planesResponse) return planesResponse;
     const swapResponse = await handleSwapRequest(request, env.DB, env);
     if (swapResponse) return swapResponse;
@@ -65,7 +64,6 @@ const worker = {
       context.waitUntil(refreshAbeAlerts(env.DB, controller.scheduledTime));
       context.waitUntil(deleteExpiredShares(env.DB, controller.scheduledTime).catch(() => undefined));
       context.waitUntil(deleteExpiredPosts(env.DB, controller.scheduledTime).catch(() => undefined));
-      context.waitUntil(deleteOldFeed(env.DB, controller.scheduledTime).catch(() => undefined));
       return;
     }
     context.waitUntil(sendDueNotifications(env.DB, env, controller.scheduledTime));

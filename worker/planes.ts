@@ -24,11 +24,8 @@
  *   errors or times out is skipped for 20 seconds.
  * - If every network fails, the last good snapshot is served (marked stale)
  *   for up to 3 minutes instead of an empty map.
- * - While David's computer is sending Allegiant planes (the ShiftDeck Feeder
- *   extension, see live-feed.ts), they're laid over the networks' planes.
  */
-import { CalendarDatabase, corsHeaders, json } from "./calendar-service";
-import { feedAgeSeconds, FeedEnvironment, handleFeedUpload, readFeed } from "./live-feed";
+import { corsHeaders, json } from "./calendar-service";
 import { fromOpenSky, mergeAircraft, Plane, planesInView, RawAircraft, toPlanes } from "./planes-data";
 
 const ABE = { lat: 40.652363, lon: -75.440406 };
@@ -135,39 +132,8 @@ async function fetchSnapshot(now: number): Promise<Snapshot | null> {
   };
 }
 
-export const COMPUTER_SOURCE = "your computer";
-
-/**
- * The shared snapshot, with the Allegiant planes from David's computer (when
- * it's sending) laid over the networks' planes: they're fresher and reach
- * past 250 nm, out to Denver and Florida.
- */
-export async function getSnapshot(
-  now: number,
-  db?: CalendarDatabase,
-): Promise<{ snapshot: Snapshot | null; stale: boolean }> {
-  const [network, feed] = await Promise.all([
-    getNetworkSnapshot(now),
-    db ? readFeed(db, now).catch((error) => {
-      console.error("Computer feed unreadable:", error);
-      return null;
-    }) : null,
-  ]);
-  if (!feed) return network;
-  const fromComputer = new Set(feed.planes.map((plane) => plane.hex.toLowerCase()));
-  const base = network.snapshot;
-  return {
-    snapshot: {
-      at: base && !network.stale ? Math.max(base.at, feed.receivedAt) : feed.receivedAt,
-      source: base ? `${COMPUTER_SOURCE} + ${base.source}` : COMPUTER_SOURCE,
-      planes: [...feed.planes, ...(base?.planes ?? []).filter((plane) => !fromComputer.has(plane.hex.toLowerCase()))],
-    },
-    stale: false,
-  };
-}
-
 /** One shared snapshot per data center (Cache API) and per isolate (memory). */
-async function getNetworkSnapshot(now: number): Promise<{ snapshot: Snapshot | null; stale: boolean }> {
+export async function getSnapshot(now: number): Promise<{ snapshot: Snapshot | null; stale: boolean }> {
   if (memory && now - memory.at < SNAPSHOT_MS) return { snapshot: memory, stale: false };
   const cache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
   let saved: Snapshot | null = null;
@@ -205,9 +171,8 @@ async function getNetworkSnapshot(now: number): Promise<{ snapshot: Snapshot | n
   return { snapshot: fallback, stale: true };
 }
 
-export async function handlePlanesRequest(request: Request, db?: CalendarDatabase, env: FeedEnvironment = {}) {
+export async function handlePlanesRequest(request: Request) {
   const url = new URL(request.url);
-  if (url.pathname === "/api/planes/feed" && db) return handleFeedUpload(request, db, env);
   if (url.pathname !== "/api/planes") return null;
   if (request.method === "OPTIONS") {
     return new Response(null, {
@@ -226,7 +191,7 @@ export async function handlePlanesRequest(request: Request, db?: CalendarDatabas
   const radius = Math.min(Math.max(number("r", DEFAULT_RADIUS_NM), 1), SNAPSHOT_NM);
 
   const now = Date.now();
-  const { snapshot, stale } = await getSnapshot(now, db);
+  const { snapshot, stale } = await getSnapshot(now);
   if (!snapshot) {
     return json(request, { error: "Live planes unavailable" }, 502, { "Cache-Control": "no-store" });
   }
@@ -237,16 +202,10 @@ export async function handlePlanesRequest(request: Request, db?: CalendarDatabas
       updatedAt: new Date(snapshot.at).toISOString(),
       radius,
       stale,
-      networks: {
-        "your computer": (() => {
-          const age = feedAgeSeconds(now);
-          return age === null ? "not seen here yet" : `last upload ${age}s ago`;
-        })(),
-        ...Object.fromEntries([...SOURCES, OPENSKY].map(({ name }) => {
-          const last = lastResult.get(name);
-          return [name, last ? `${last.result} ${Math.round((now - last.at) / 1000)}s ago` : "not asked here yet"];
-        })),
-      },
+      networks: Object.fromEntries([...SOURCES, OPENSKY].map(({ name }) => {
+        const last = lastResult.get(name);
+        return [name, last ? `${last.result} ${Math.round((now - last.at) / 1000)}s ago` : "not asked here yet"];
+      })),
       planes: planesInView(snapshot.planes, lat, lon, radius),
     },
     200,
