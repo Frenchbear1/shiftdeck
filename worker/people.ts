@@ -20,6 +20,7 @@ import { mergeState, readState } from "./synced-state";
 import { corsHeaders, json, type CalendarDatabase } from "./calendar-service";
 import { ownsNotificationProfile, sendProfilePush, type PushEnvironment } from "./push-service";
 import { matchName, tidyName } from "./name-match";
+import { mergeCrewShifts, type CrewShifts } from "./auto-refresh-data";
 
 const CODE_MINUTES = 10;
 const CODE_TRIES = 5;
@@ -298,6 +299,26 @@ async function mergeRoster(db: CalendarDatabase, body: Body) {
   if (merged.length !== current.length) await setSetting(db, "roster", JSON.stringify(merged));
 }
 
+/** When people on the app start work, sent by their devices (for automatic flight refreshes). */
+export async function readCrewShifts(db: CalendarDatabase): Promise<{ people: string[]; shifts: CrewShifts }> {
+  await ensureSchema(db);
+  const rows = await db.prepare("SELECT id FROM app_people WHERE blocked_at IS NULL").all<{ id: string }>();
+  const people = (rows.results ?? []).map((row) => row.id);
+  try {
+    return { people, shifts: JSON.parse(await setting(db, "crew_shifts") ?? "{}") as CrewShifts };
+  } catch {
+    return { people, shifts: {} };
+  }
+}
+
+async function saveCrewShifts(db: CalendarDatabase, sender: string, body: Body) {
+  if (!body.crewShifts) return;
+  const { people, shifts } = await readCrewShifts(db);
+  const yesterday = new Date(Date.now() - 36 * 3_600_000).toISOString().slice(0, 10);
+  const merged = JSON.stringify(mergeCrewShifts(shifts, body.crewShifts, sender, people, yesterday));
+  if (merged !== JSON.stringify(shifts)) await setSetting(db, "crew_shifts", merged);
+}
+
 async function log(db: CalendarDatabase, kind: string, person: { id: string; name: string }, model: string) {
   await db.prepare("INSERT INTO app_log (id, kind, person_id, name, model, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
     .bind(newId(), kind, person.id, person.name, model || null, Date.now()).run();
@@ -527,6 +548,7 @@ async function sync(request: Request, db: CalendarDatabase, env: PushEnvironment
     if (known.person.blocked_at) return blocked(request);
     await remember(request, db, known.device.id, body);
     await mergeRoster(db, body);
+    await saveCrewShifts(db, known.person.id, body);
     await syncState(db, known.person, body.state);
     await ensureOwner(db);
     // The team key. A phone proves it has it with a hash of it (proof); the

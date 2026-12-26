@@ -1832,6 +1832,7 @@ export default function HomePage() {
   }, [notificationProfile]);
   // The names on this phone's schedules, for the team's "pick your name" list.
   const rosterRef = useRef<string[]>([]);
+  const crewShiftsRef = useRef<Record<string, Record<string, string[]>>>({});
   // For the team check: the name in use, and a way to update it.
   const personRef = useRef(prefs.person);
   const savePrefsRef = useRef<(next: Partial<Preferences>) => void>(() => undefined);
@@ -1846,6 +1847,7 @@ export default function HomePage() {
       profile: meProfile(),
       publicKey: publicKeyText(pair),
       roster: rosterRef.current,
+      crewShifts: crewShiftsRef.current,
       state: syncedStateRef.current,
       ...(key ? { keyProof: await keyProof(key) } : {}),
       ...extra,
@@ -2140,6 +2142,25 @@ export default function HomePage() {
   useEffect(() => {
     rosterRef.current = [...new Set([prefs.person, ...contactWorkers].filter(Boolean))];
   }, [contactWorkers, prefs.person]);
+  // Start times (no names) of everyone on the app, for the next two weeks: the server refreshes FlightAware before them.
+  const crew = me?.crew;
+  const myPersonId = me?.personId;
+  useEffect(() => {
+    const until = new Date(Date.parse(`${todayDate}T12:00:00`) + 14 * 86_400_000).toISOString().slice(0, 10);
+    const dates = importedDates.filter((date) => date >= todayDate && date <= until);
+    crewShiftsRef.current = Object.fromEntries((crew ?? []).map((person) => {
+      const days: Record<string, string[]> = Object.fromEntries(dates.map((date) => [date, []]));
+      for (const shift of importedShifts) {
+        const theirs = person.id === myPersonId
+          ? shift.worker === prefs.person
+          : shift.worker !== prefs.person && isSameSchedulePerson(shift.worker, person.name);
+        if (theirs && shift.status === "working" && shift.date >= todayDate && shift.date <= until) {
+          (days[shift.date] ??= []).push(eventStartAt(shift.date, shift.start));
+        }
+      }
+      return [person.id, days];
+    }).filter(([, days]) => Object.keys(days).length));
+  }, [crew, importedDates, importedShifts, myPersonId, prefs.person, todayDate]);
 
   // Swap emails and texts fall back to the Directory for anyone not in contacts.
   const swapContacts = useMemo(() => contactsWithDirectory(contacts, contactWorkers, directory),

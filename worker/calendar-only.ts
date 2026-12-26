@@ -18,6 +18,7 @@ import {
   sendDueNotifications,
 } from "./push-service";
 import { sendFlightAlerts } from "./flight-alerts";
+import { runAutoRefresh } from "./auto-refresh";
 
 interface Env extends PushEnvironment, FlightStatusEnvironment {
   DB: CalendarDatabase;
@@ -62,6 +63,7 @@ const worker = {
     if (controller.cron === ABE_BOARD_CRON) {
       context.waitUntil(refreshAbeBoard(env.DB, controller.scheduledTime));
       context.waitUntil(refreshAbeAlerts(env.DB, controller.scheduledTime));
+      context.waitUntil(runAutoRefresh(env.DB, env, controller.scheduledTime).catch((error) => console.error("Auto refresh:", error)));
       context.waitUntil(deleteExpiredShares(env.DB, controller.scheduledTime).catch(() => undefined));
       context.waitUntil(deleteExpiredPosts(env.DB, controller.scheduledTime).catch(() => undefined));
       return;

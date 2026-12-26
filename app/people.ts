@@ -211,6 +211,8 @@ export type CheckIn = {
   publicKey?: string;
   /** Names on this phone's schedules. */
   roster?: string[];
+  /** When people on the app start work, by person and date (for automatic flight refreshes). */
+  crewShifts?: Record<string, Record<string, string[]>>;
   /** Shows this phone has the team key. */
   keyProof?: string;
   /** The wrapped key sent to this phone didn't open. */

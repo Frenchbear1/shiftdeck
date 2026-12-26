@@ -13,7 +13,8 @@
  * - stops for the month once spend reaches AEROAPI_MONTHLY_BUDGET_CENTS
  *   (default 450, under AeroAPI Personal's $5 free allowance)
  *
- * Only the optional manual FlightAware refresh needs AEROAPI_KEY.
+ * It also refreshes by itself before the crew's shifts (auto-refresh.ts).
+ * Only FlightAware refreshes need AEROAPI_KEY.
  */
 import { CalendarDatabase, corsHeaders, json } from "./calendar-service";
 import { attachLiveEtas } from "./flight-learning";
@@ -141,6 +142,76 @@ async function aeroGet(path: string, key: string) {
   };
 }
 
+/** Asks FlightAware once, saves what it says for everyone, and counts it. */
+async function fetchFlights(
+  db: CalendarDatabase,
+  key: string,
+  airport: string,
+  now: number,
+  state: Pick<Awaited<ReturnType<typeof readState>>, "cached" | "day" | "month">,
+  column: "normal" | "emergency",
+) {
+  const window = new URLSearchParams({
+    airline: AIRLINE,
+    start: new Date(now - 3 * 3_600_000).toISOString().slice(0, 19) + "Z",
+    end: new Date(now + 21 * 3_600_000).toISOString().slice(0, 19) + "Z",
+    max_pages: "1",
+  });
+  const [arrivals, departures] = await Promise.all([
+    aeroGet(`/airports/${airport}/flights/scheduled_arrivals?${window}`, key),
+    aeroGet(`/airports/${airport}/flights/scheduled_departures?${window}`, key),
+  ]);
+  const pages = (arrivals.num_pages ?? 1) + (departures.num_pages ?? 1);
+  const fresh = [
+    ...((arrivals.scheduled_arrivals as AeroFlight[] | undefined) ?? []).map(
+      (flight) => toLiveFlight(flight, "arrival"),
+    ),
+    ...((departures.scheduled_departures as AeroFlight[] | undefined) ?? []).map(
+      (flight) => toLiveFlight(flight, "departure"),
+    ),
+  ];
+  const payload: CachePayload = {
+    fetchedAt: now,
+    flights: mergeLiveFlights(state.cached?.flights ?? [], fresh, now),
+  };
+  await db.batch([
+    db
+      .prepare(
+        "INSERT INTO flight_status_cache (airport, payload) VALUES (?, ?) ON CONFLICT(airport) DO UPDATE SET payload = excluded.payload",
+      )
+      .bind(airport, JSON.stringify(payload)),
+    db
+      .prepare(
+        "INSERT INTO aeroapi_usage (month, millicents) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET millicents = millicents + excluded.millicents",
+      )
+      .bind(state.month, pages * QUERY_COST_MILLICENTS),
+    db
+      .prepare(
+        `INSERT INTO flight_refresh_days (day, ${column}) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET ${column} = ${column} + 1`,
+      )
+      .bind(state.day),
+  ]);
+  return payload;
+}
+
+/** Times this new don't need an automatic refresh on top. */
+const FRESH_MS = 30 * 60_000;
+
+/**
+ * An automatic refresh at ABE. It counts like a tapped one but never uses an
+ * emergency refresh or goes over the month's budget. True when it's settled
+ * (refreshed, or the times were already fresh).
+ */
+export async function autoRefreshFlights(db: CalendarDatabase, env: FlightStatusEnvironment, now: number) {
+  if (!env.AEROAPI_KEY) return false;
+  await ensureSchema(db);
+  const state = await readState(db, ABE_BOARD_AIRPORT, now, env);
+  if (state.cached && now - state.cached.fetchedAt < FRESH_MS) return true;
+  if (state.status.available !== "normal") return false;
+  await fetchFlights(db, env.AEROAPI_KEY, ABE_BOARD_AIRPORT, now, state, "normal");
+  return true;
+}
+
 export async function handleFlightStatusRequest(
   request: Request,
   db: CalendarDatabase | undefined,
@@ -214,48 +285,8 @@ export async function handleFlightStatusRequest(
     return reply(state.cached, state.status, { refused: "needs-emergency" }, 409);
   }
 
-  const window = new URLSearchParams({
-    airline: AIRLINE,
-    start: new Date(now - 3 * 3_600_000).toISOString().slice(0, 19) + "Z",
-    end: new Date(now + 21 * 3_600_000).toISOString().slice(0, 19) + "Z",
-    max_pages: "1",
-  });
   try {
-    const [arrivals, departures] = await Promise.all([
-      aeroGet(`/airports/${airport}/flights/scheduled_arrivals?${window}`, env.AEROAPI_KEY),
-      aeroGet(`/airports/${airport}/flights/scheduled_departures?${window}`, env.AEROAPI_KEY),
-    ]);
-    const pages = (arrivals.num_pages ?? 1) + (departures.num_pages ?? 1);
-    const fresh = [
-      ...((arrivals.scheduled_arrivals as AeroFlight[] | undefined) ?? []).map(
-        (flight) => toLiveFlight(flight, "arrival"),
-      ),
-      ...((departures.scheduled_departures as AeroFlight[] | undefined) ?? []).map(
-        (flight) => toLiveFlight(flight, "departure"),
-      ),
-    ];
-    const payload: CachePayload = {
-      fetchedAt: now,
-      flights: mergeLiveFlights(state.cached?.flights ?? [], fresh, now),
-    };
-    const column = available === "emergency" ? "emergency" : "normal";
-    await db.batch([
-      db
-        .prepare(
-          "INSERT INTO flight_status_cache (airport, payload) VALUES (?, ?) ON CONFLICT(airport) DO UPDATE SET payload = excluded.payload",
-        )
-        .bind(airport, JSON.stringify(payload)),
-      db
-        .prepare(
-          "INSERT INTO aeroapi_usage (month, millicents) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET millicents = millicents + excluded.millicents",
-        )
-        .bind(state.month, pages * QUERY_COST_MILLICENTS),
-      db
-        .prepare(
-          `INSERT INTO flight_refresh_days (day, ${column}) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET ${column} = ${column} + 1`,
-        )
-        .bind(state.day),
-    ]);
+    const payload = await fetchFlights(db, env.AEROAPI_KEY, airport, now, state, available === "emergency" ? "emergency" : "normal");
     const after = await readState(db, airport, now, env);
     return reply(payload, after.status);
   } catch (error) {
