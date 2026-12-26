@@ -32,6 +32,10 @@ export type LiveFlight = {
   liveEta?: { landing: string; gate: string; distanceNm: number; seenAt: string; method: string } | null;
   airportBoardId?: string;
   airportBoardSeenAt?: number;
+  /** ABE board only: when it switched this flight to a different gate. */
+  gateChangedAt?: number;
+  /** ABE board only: when it first showed this flight as cancelled. */
+  cancelledAt?: number;
 };
 
 export type AirportAlert = { text: string; url?: string };

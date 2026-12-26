@@ -7,6 +7,8 @@ const BOARD_URL = "https://www.flyabe.com/wp-json/flyabe-flight-status/v1/flight
 const ALERTS_URL = "https://www.flyabe.com/flights/";
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+/** How long a FlightAware refresh outranks the board. */
+const FLIGHTAWARE_WINS_FOR = 3 * 60 * MINUTE;
 const htmlEntities: Readonly<Record<string, string>> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
   ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", ldquo: "“", rdquo: "”",
@@ -164,7 +166,9 @@ export async function refreshAbeBoard(db: CalendarDatabase, scheduledTime: numbe
   for (const flight of previous?.data ?? []) {
     if (Date.parse(flight.scheduled ?? "") >= scheduledTime - 36 * 60 * MINUTE) flights.set(flight.id, flight);
   }
-  for (const flight of parseAbeBoard(await response.json(), scheduledTime)) flights.set(flight.id, flight);
+  for (const flight of parseAbeBoard(await response.json(), scheduledTime)) {
+    flights.set(flight.id, trackBoardChanges(flight, flights.get(flight.id), scheduledTime));
+  }
   await saveSnapshot(db, "flights", scheduledTime, [...flights.values()]);
 }
 
@@ -187,7 +191,24 @@ export async function refreshAbeAlerts(db: CalendarDatabase, scheduledTime: numb
   await saveSnapshot(db, "alerts", scheduledTime, parseAbeAlerts(await response.text()));
 }
 
-/** Combine the airport status with any existing FlightAware enrichment. */
+/** Notes when the board moved a flight to another gate or cancelled it. */
+export function trackBoardChanges(flight: LiveFlight, before: LiveFlight | undefined, now: number): LiveFlight {
+  const gateChanged = Boolean(before?.gate && flight.gate && before.gate !== flight.gate);
+  return {
+    ...flight,
+    gateChangedAt: gateChanged ? now : before?.gateChangedAt,
+    cancelledAt: flight.cancelled ? (before?.cancelled ? before.cancelledAt ?? now : now) : undefined,
+  };
+}
+
+/**
+ * Combine the airport status with any existing FlightAware enrichment.
+ * For 3 hours after a FlightAware refresh, its times, status and gate win over the board.
+ * The board still fills in a missing gate, and reports a gate change or
+ * cancellation it posted after that refresh, or that a flight has arrived/left.
+ * Once the refresh is older than that, the board's newer info takes over, except
+ * for flights FlightAware already saw finish.
+ */
 export function mergeAbeBoard(aero: LiveFlight[], board: Snapshot<LiveFlight[]> | null, aeroAt: number) {
   if (!board) return aero;
   const merged = [...aero];
@@ -201,18 +222,36 @@ export function mergeAbeBoard(aero: LiveFlight[], board: Snapshot<LiveFlight[]> 
     }
     const candidate = aero[index];
     const completed = Boolean(flight.kind === "arrival" ? candidate.atGateAt : candidate.tookOffAt);
-    const preferBoard = (flight.airportBoardSeenAt ?? board.fetchedAt) >= aeroAt;
-    merged[index] = preferBoard ? {
+    const boardSeenAt = flight.airportBoardSeenAt ?? board.fetchedAt;
+    if (boardSeenAt - aeroAt >= FLIGHTAWARE_WINS_FOR && !candidate.done && !completed) {
+      merged[index] = {
+        ...candidate,
+        airportBoardId: flight.id,
+        airportBoardSeenAt: flight.airportBoardSeenAt,
+        status: flight.status || candidate.status,
+        gate: flight.gate ?? candidate.gate,
+        estimated: flight.estimated ?? (/^on time$/i.test(flight.status) ? flight.scheduled : candidate.estimated),
+        cancelled: flight.status ? flight.cancelled : candidate.cancelled,
+        done: !flight.cancelled && flight.done,
+        delayMinutes: flight.delayMinutes ?? (/^on time$/i.test(flight.status) ? 0 : candidate.delayMinutes),
+      };
+      continue;
+    }
+    const postedAfterRefresh = (time: number | undefined) => typeof time === "number" && time > aeroAt;
+    // A cancellation without a recorded time was at least seen when the board was.
+    const boardCancelled = flight.cancelled &&
+      postedAfterRefresh(flight.cancelledAt ?? boardSeenAt);
+    const boardGate = flight.gate && (!candidate.gate || postedAfterRefresh(flight.gateChangedAt));
+    const boardDone = !candidate.done && !candidate.cancelled && flight.done;
+    merged[index] = {
       ...candidate,
       airportBoardId: flight.id,
       airportBoardSeenAt: flight.airportBoardSeenAt,
-      status: flight.status || candidate.status,
-      gate: flight.gate ?? candidate.gate,
-      estimated: flight.estimated ?? (/^on time$/i.test(flight.status) ? flight.scheduled : candidate.estimated),
-      cancelled: flight.status ? flight.cancelled : candidate.cancelled,
-      done: !flight.cancelled && (flight.done || completed),
-      delayMinutes: flight.delayMinutes ?? (/^on time$/i.test(flight.status) ? 0 : candidate.delayMinutes),
-    } : { ...candidate, airportBoardId: flight.id };
+      gate: boardGate ? flight.gate : candidate.gate,
+      status: boardCancelled || boardDone ? flight.status || candidate.status : candidate.status,
+      cancelled: boardCancelled || candidate.cancelled,
+      done: !boardCancelled && !candidate.cancelled && Boolean(candidate.done || completed || flight.done),
+    };
   }
   return merged;
 }
