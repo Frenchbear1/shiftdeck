@@ -711,8 +711,9 @@ export function mergeScheduleParses(
       const key = `${shift.date}|${worker}`;
       const current = shifts.get(key);
       // A note one pass caught on a day off ("BYE") is kept.
-      if (current && current.status === "off" && shift.status === "off" && !current.note && shift.note) {
-        shifts.set(key, { ...current, note: shift.note });
+      if (current && current.status === "off" && shift.status === "off" &&
+        ((!current.note && shift.note) || (!current.seenOff && shift.seenOff))) {
+        shifts.set(key, { ...current, note: current.note ?? shift.note, ...(current.seenOff || shift.seenOff ? { seenOff: true } : {}) });
         return;
       }
       if (!current || (current.status !== "working" && shift.status === "working")) {
@@ -1013,6 +1014,7 @@ const parseShifts = (
         start: "",
         end: "",
         status: "off",
+        ...(/^(?:OFF|X)(?:\s|$)/.test(normalized) ? { seenOff: true } : {}),
         ...(note ? { note } : {}),
       };
     });

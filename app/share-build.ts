@@ -5,6 +5,8 @@ import { firstName, weekLabel, type ShareManifest, type SharePackage, type Share
 import type { Flight, Shift } from "./sample-data.ts";
 import { SCHEDULE_PARSER_VERSION, type ScheduleSourceLayout } from "./schedule-parser.ts";
 import { shareableSchedule } from "./share-link.ts";
+import { marksOf, type SentWeek } from "./schedule-marks.ts";
+import { nameKey, resolveMergedName, type NameMerges } from "./schedule-tools.ts";
 
 export type ShareableDocument = {
   id: string;
@@ -15,6 +17,8 @@ export type ShareableDocument = {
   shifts?: Shift[];
   flights?: Flight[];
   parserVersion?: number;
+  /** It changed something in a schedule this phone had. */
+  updated?: boolean;
   review?: { sourceLayout?: ScheduleSourceLayout; deskewed?: boolean; uncertainShifts?: string[] };
 };
 
@@ -33,13 +37,28 @@ function readOf(document: ShareableDocument): SharedRead | undefined {
   };
 }
 
+/** Who works when on a schedule, to tell a copy from an update (see schedule-marks.ts). */
+export function weekMarks(
+  document: Pick<ShareableDocument, "hash" | "dates" | "shifts" | "updated">, merges: NameMerges, person = "",
+): SentWeek {
+  const nameOf = (name: string) => nameKey(resolveMergedName(name, merges));
+  return {
+    from: [...document.dates].sort()[0] ?? "",
+    hash: document.hash,
+    label: weekLabel(document.dates),
+    marks: marksOf(document.shifts ?? [], nameOf, person),
+    ...(document.updated ? { updated: true } : {}),
+    ...(person ? { mine: document.dates.map((date) => `${date}|${nameOf(person)}`) } : {}),
+  };
+}
+
 export const contactCount = (contacts: Contacts) =>
   Object.values(contacts).filter((contact) => contact?.email || contact?.phone).length;
 
 /** "the Nov 22 – 28 schedule and the directory" */
-export function describeShare({ weeks, directory, contacts }: { weeks: string[][]; directory?: boolean; contacts?: boolean }) {
+export function describeShare({ weeks, updated, directory, contacts }: { weeks: string[][]; updated?: boolean; directory?: boolean; contacts?: boolean }) {
   const parts = [
-    weeks.length === 1 ? `the ${weekLabel(weeks[0])} schedule` : weeks.length ? `${weeks.length} schedules` : "",
+    weeks.length === 1 ? `the ${updated ? "updated " : ""}${weekLabel(weeks[0])} schedule` : weeks.length ? `${weeks.length} schedules${updated ? " (updated)" : ""}` : "",
     directory ? "the directory" : "",
     contacts ? "coworker contacts" : "",
   ].filter(Boolean);
@@ -94,6 +113,6 @@ export async function buildShare({ documents, directory, contacts, person, loadF
   };
   return {
     share: { manifest, files },
-    what: describeShare({ weeks: schedules.map((schedule) => schedule.dates), directory: sendDirectory, contacts: sendContacts }),
+    what: describeShare({ weeks: schedules.map((schedule) => schedule.dates), updated: documents.some((document) => document.updated), directory: sendDirectory, contacts: sendContacts }),
   };
 }

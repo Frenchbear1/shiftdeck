@@ -9,6 +9,8 @@ export type Shift = {
   status: ShiftStatus;
   note?: string;
   workerConfirmed?: boolean;
+  /** A day off that was read as one ("X"), not just a box nothing could be read in. */
+  seenOff?: boolean;
 };
 
 export type Flight = {

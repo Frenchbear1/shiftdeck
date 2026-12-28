@@ -151,7 +151,8 @@ import { hasLeft, rosterStatuses } from "./roster-status";
 import { DEFAULT_QUICK_MENU, loadQuickMenuStyle, QUICK_MENU_KEY, QuickMenu, type QuickMenuStyle } from "./quick-menu";
 import { ShareSheet, type TeamSendResult, SharedImportSheet, TeamSendPrompt, type OpenedShare, type SharedImport } from "./share-sheet";
 import { openShareLink, type ShareKey } from "./share-link";
-import { buildShare, describeShare } from "./share-build";
+import { buildShare, describeShare, weekMarks } from "./share-build";
+import { scramble, weekVerdict, type WeekMarks } from "./schedule-marks";
 import { weekLabel, type SharedRead } from "./share-data";
 import {
   failedTries, loadApplied, loadSent, loadUnsendable, noteFailure, POST_TRIES, rememberUnsendable, saveApplied, sendToMyPhones, toSend, wanted,
@@ -320,6 +321,8 @@ type ScheduleDocument = {
   revision: number;
   parserVersion?: number;
   mimeType?: string;
+  /** It changed something in the copy it replaced (not just another photo of it). */
+  updated?: boolean;
   review?: { sourceLayout?: ScheduleSourceLayout; deskewed: boolean; uncertainShifts?: string[] };
 };
 
@@ -1840,6 +1843,27 @@ export default function HomePage() {
   // name (set by the app's owner) and owner access up to date.
   const meProfile = () => (notificationPermission === "granted" ? notificationProfile : null);
   /** What every check-in carries: notifications, this phone's public key, schedule names, proof of the team key. */
+  // The schedules on this device, scrambled, so coworkers sending a copy of one doesn't notify you.
+  const haveRef = useRef<{ key: string; weeks: WeekMarks[] } | null>(null);
+  const haveSentRef = useRef("");
+  useEffect(() => {
+    if (!hydrated || !teamKey || !prefs.person) return;
+    let cancelled = false;
+    void Promise.all(scheduleDocuments
+      .filter((document) => document.dates.some((date) => date >= todayDate))
+      .slice(0, 12)
+      .map((document) => scramble(weekMarks(document, nameMerges, prefs.person), teamKey)))
+      .then((weeks) => {
+        const key = JSON.stringify(weeks);
+        if (cancelled || haveRef.current?.key === key) return;
+        haveRef.current = { key, weeks };
+        setStateChanged((count) => count + 1);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, nameMerges, prefs.person, scheduleDocuments, teamKey, todayDate]);
   const checkIn = async (extra?: { keyProof?: string; badWrap?: boolean }) => {
     const pair = await devicePair();
     const key = loadTeamKey();
@@ -1849,6 +1873,7 @@ export default function HomePage() {
       roster: rosterRef.current,
       crewShifts: crewShiftsRef.current,
       state: syncedStateRef.current,
+      ...(haveRef.current && haveRef.current.key !== haveSentRef.current ? { have: haveRef.current.weeks } : {}),
       ...(key ? { keyProof: await keyProof(key) } : {}),
       ...extra,
     };
@@ -1904,10 +1929,12 @@ export default function HomePage() {
       return "failed";
     }
     try {
+      const have = haveRef.current?.key ?? "";
       let result = await syncMe(CALENDAR_SERVICE_ORIGIN, name, { ...await checkIn(), ...typed });
       const { fresh, badWrap } = await settleTeamKey(result);
       // Tell the server right away that this phone has the key now (or that what it got didn't open).
       if (fresh || badWrap) result = await syncMe(CALENDAR_SERVICE_ORIGIN, name, await checkIn(badWrap ? { badWrap: true } : undefined));
+      haveSentRef.current = have;
       setMe(result);
       adoptSyncedState(result.state);
       setBlocked(false);
@@ -1985,10 +2012,13 @@ export default function HomePage() {
         person: prefs.person,
         loadFile: (id, straightened) => loadScheduleImage(id, straightened),
       });
-      const result = await postToTeam(CALENDAR_SERVICE_ORIGIN, team, share, what, recipients, amend);
+      const hashes = new Set((share.manifest.schedules ?? []).map((schedule) => schedule.hash));
+      const weeks = scheduleDocuments.filter((document) => wanted.documentIds.includes(document.id) && hashes.has(document.hash))
+        .map((document) => weekMarks(document, nameMerges));
+      const result = await postToTeam(CALENDAR_SERVICE_ORIGIN, team, share, what, recipients, amend, weeks);
       saveLastTeamSend({ postId: result.id, to: recipients, part: wanted, at: wallClock() });
       markPostsSeen([result.id]);
-      return { notified: result.notified, added: Boolean(result.amended), what };
+      return { notified: result.notified, added: Boolean(result.amended), had: result.had ?? 0, what };
     };
     const asked = { documentIds: part.documentIds ?? [], directory: Boolean(part.directory), contacts: Boolean(part.contacts) };
     const last = loadLastTeamSend();
@@ -3011,6 +3041,10 @@ export default function HomePage() {
             mimeType: isPdf ? "application/pdf" : file.type,
             review: isPdf ? undefined : { sourceLayout, deskewed: Boolean(reviewImage), uncertainShifts },
           };
+          if (replacement) {
+            const verdict = weekVerdict([weekMarks(replacement, nameMerges, person)], weekMarks(nextDocument, nameMerges));
+            nextDocument.updated = verdict === "updated" || (verdict === "have" && replacement.updated) || undefined;
+          }
           importedIds.push(documentId);
           if (replacement) {
             nextDocuments[replacementIndex] = nextDocument;
@@ -3903,6 +3937,7 @@ export default function HomePage() {
           team={sendTeam}
           what={describeShare({
             weeks: scheduleDocuments.filter((document) => justImported.includes(document.id)).map((document) => document.dates),
+            updated: scheduleDocuments.some((document) => justImported.includes(document.id) && document.updated),
           }) || "this schedule"}
           onSend={(to) => sendImportToTeam({ documentIds: justImported }, to)}
         />
@@ -5228,8 +5263,15 @@ export default function HomePage() {
           error={incoming.error}
           loading={!incoming.share && !incoming.error}
           person={prefs.person}
-          haveWeek={(schedule) => scheduleDocuments.some((document) =>
-            document.hash === schedule.hash || isScheduleRevision(document.dates, schedule.dates))}
+          weekStatus={(schedule) => {
+            if (scheduleDocuments.some((document) => document.hash === schedule.hash)) return "have";
+            const copy = scheduleDocuments.find((document) => isScheduleRevision(document.dates, schedule.dates));
+            if (!copy) return "new";
+            const read = schedule.read;
+            if (!read?.shifts.length) return "have";
+            const sent = weekMarks({ hash: schedule.hash, dates: copy.dates, shifts: read.shifts }, nameMerges);
+            return weekVerdict([weekMarks(copy, nameMerges, prefs.person)], sent) === "updated" ? "updated" : "have";
+          }}
           directory={directory}
           contacts={contacts}
           onImport={importShared}

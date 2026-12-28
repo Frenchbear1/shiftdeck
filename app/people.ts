@@ -5,6 +5,7 @@
  * locked; the owner changes names, blocks people, and is the only one who
  * can hand ownership on. A person adds more phones with a one-time code.
  */
+import type { SentWeek, WeekMarks } from "./schedule-marks.ts";
 import type { TeamPerson, TeamPost } from "./team.ts";
 
 export type PhoneSummary = {
@@ -213,6 +214,8 @@ export type CheckIn = {
   roster?: string[];
   /** When people on the app start work, by person and date (for automatic flight refreshes). */
   crewShifts?: Record<string, Record<string, string[]>>;
+  /** Schedules on this phone, scrambled, so copies of them aren't announced (see schedule-marks.ts). */
+  have?: WeekMarks[];
   /** Shows this phone has the team key. */
   keyProof?: string;
   /** The wrapped key sent to this phone didn't open. */
@@ -254,7 +257,9 @@ export const sendPost = (service: string, post: {
   shareId: string; what?: string; kind?: "swap" | "self"; to?: string[]; hashes?: string[];
   /** Put this into that earlier post instead (see amendPost in the worker). */
   amend?: string;
-}) => call<{ id: string; notified: number; amended?: boolean }>(service, "post", post);
+  /** The schedules in it, scrambled, and what else is. */
+  weeks?: SentWeek[]; extras?: string[];
+}) => call<{ id: string; notified: number; amended?: boolean; had?: number }>(service, "post", post);
 
 /** The person the owner picked: the key the owner gave you. */
 export const acceptHandover = (service: string, key: string) => call<Me>(service, "accept-handover", { key });

@@ -17,6 +17,7 @@ import {
   type SharedRead,
 } from "./share-data";
 import { teammates, type Team } from "./team";
+import type { Verdict } from "./schedule-marks";
 
 export type { ShareableDocument };
 
@@ -224,6 +225,7 @@ export function ShareSheet({
                   : <>{sent.what.charAt(0).toUpperCase() + sent.what.slice(1)} is in {sent.to.length ? "their" : "everyone’s"} Notifications</>}
                 {sent.notified ? `${sent.added ? " " : ", and "}${sent.notified} ${sent.notified === 1 ? "device" : "devices"} got a ping${sent.added ? "." : ""}` : ""}
                 {sent.added ? "" : "."}
+                {hadNote(sent.had)}
                 {sent.to.length && !sent.added ? " Nobody else on the team sees it." : ""} {sent.added ? "" : "It’s there for a week."}
               </small>
               <button type="button" className="share-again" onClick={() => setSent(null)}>Send something else</button>
@@ -341,7 +343,7 @@ export type SharedImport = {
   person?: string;
 };
 
-export function SharedImportSheet({ share, error, loading, person, haveWeek, directory, contacts, onImport, onAlreadyHave, onClose }: {
+export function SharedImportSheet({ share, error, loading, person, weekStatus, directory, contacts, onImport, onAlreadyHave, onClose }: {
   /** Opened and there's nothing new in it: whatever pointed here can be cleared. */
   onAlreadyHave?: () => void;
   share: OpenedShare | null;
@@ -349,8 +351,8 @@ export function SharedImportSheet({ share, error, loading, person, haveWeek, dir
   loading: boolean;
   /** The name in Settings; when there isn't one, it's asked here, before reading. */
   person: string;
-  /** Whether this phone already has that week (the same photo or the same dates). */
-  haveWeek: (schedule: NonNullable<ShareManifest["schedules"]>[number]) => boolean;
+  /** Whether this phone already has that week, or a different version of it. */
+  weekStatus: (schedule: NonNullable<ShareManifest["schedules"]>[number]) => Verdict;
   directory: DirectoryEntry[];
   contacts: Contacts;
   onImport: (result: SharedImport) => void;
@@ -366,8 +368,8 @@ export function SharedImportSheet({ share, error, loading, person, haveWeek, dir
   const [skipDirectory, setSkipDirectory] = useState(false);
   const [skipContacts, setSkipContacts] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
-  // New weeks are picked; weeks already on this phone are left off.
-  const pickedWeeks = weeks ?? new Set(schedules.map((_, index) => index).filter((index) => !haveWeek(schedules[index])));
+  // New and updated weeks are picked; weeks already on this phone are left off.
+  const pickedWeeks = weeks ?? new Set(schedules.map((_, index) => index).filter((index) => weekStatus(schedules[index]) !== "have"));
   const useDirectory = Boolean(directoryMerge && (directoryMerge.added || directoryMerge.updated) && !skipDirectory);
   const useContacts = Boolean(contactsMerge && (contactsMerge.added || contactsMerge.updated) && !skipContacts);
   const nothing = !pickedWeeks.size && !useDirectory && !useContacts;
@@ -413,7 +415,7 @@ export function SharedImportSheet({ share, error, loading, person, haveWeek, dir
                   <p className="share-section-title">Schedules</p>
                   <div className="share-choices">
                     {schedules.map((schedule, index) => {
-                      const have = haveWeek(schedule);
+                      const status = weekStatus(schedule);
                       const on = pickedWeeks.has(index);
                       return (
                         <Choice
@@ -421,7 +423,9 @@ export function SharedImportSheet({ share, error, loading, person, haveWeek, dir
                           on={on}
                           icon={CalendarDays}
                           title={weekLabel(schedule.dates)}
-                          detail={have ? (on ? "Replaces your copy of this week" : "You already have this week") : "New"}
+                          detail={status === "updated"
+                            ? on ? "Updated: replaces your copy" : "Updated: you have an older copy"
+                            : status === "have" ? (on ? "Replaces your copy of this week" : "You already have this week") : "New"}
                           onToggle={() => {
                             const next = new Set(pickedWeeks);
                             if (on) next.delete(index);
@@ -536,7 +540,14 @@ export function SharedImportSheet({ share, error, loading, person, haveWeek, dir
 /* ---------- "send this to the team?" after an import ---------- */
 
 /** How a send to the team went: who got a ping, and whether it went into your last send. */
-export type TeamSendResult = { notified: number; added: boolean; what: string };
+export type TeamSendResult = {
+  notified: number;
+  added: boolean;
+  /** How many already had all of it (they aren't notified). */
+  had?: number;
+  what: string;
+};
+const hadNote = (had?: number) => (had ? ` ${had} already ${had === 1 ? "has" : "have"} it, so no notification for them.` : "");
 
 export function TeamSendPrompt({ team, what, onSend }: {
   team: Team;
@@ -549,6 +560,7 @@ export function TeamSendPrompt({ team, what, onSend }: {
   const [to, setTo] = useState<string[]>([]);
   const [notified, setNotified] = useState(0);
   const [added, setAdded] = useState(false);
+  const [had, setHad] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
     if (state !== "sent") return;
@@ -563,7 +575,7 @@ export function TeamSendPrompt({ team, what, onSend }: {
         <b>{state === "sent" ? `${added ? "Added to what you sent" : "Sent to"} ${recipientsLabel(team, to)}` : `Send ${what} to ${to.length ? recipientsLabel(team, to) : "everyone"}?`}</b>
         <small>
           {state === "sent"
-            ? added ? "Still one notification on their end." : notified ? `${notified} ${notified === 1 ? "device" : "devices"} got a ping.` : to.length ? "It’s in their Notifications." : "It’s in everyone’s Notifications."
+            ? `${added ? "Still one notification on their end." : notified ? `${notified} ${notified === 1 ? "device" : "devices"} got a ping.` : had ? "Sent." : to.length ? "It’s in their Notifications." : "It’s in everyone’s Notifications."}${hadNote(had)}`
             : state === "error" ? error : to.length ? "Only who you pick gets it." : "Everyone on Shiftdeck gets it in Notifications."}
         </small>
       </span>
@@ -585,6 +597,7 @@ export function TeamSendPrompt({ team, what, onSend }: {
                 const result = await onSend(to);
                 setNotified(result.notified);
                 setAdded(result.added);
+                setHad(result.had ?? 0);
                 setState("sent");
               } catch (problem) {
                 setError(problem instanceof Error ? problem.message : "Couldn’t send. Try again.");

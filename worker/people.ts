@@ -20,6 +20,7 @@ import { mergeState, readState } from "./synced-state";
 import { corsHeaders, json, type CalendarDatabase } from "./calendar-service";
 import { ownsNotificationProfile, sendProfilePush, type PushEnvironment } from "./push-service";
 import { matchName, tidyName } from "./name-match";
+import { cleanWeeks, newsFor, rememberOld, type HaveWeek, type SentWeek } from "../app/schedule-marks";
 import { mergeCrewShifts, type CrewShifts } from "./auto-refresh-data";
 
 const CODE_MINUTES = 10;
@@ -123,6 +124,9 @@ async function ensureSchema(db: CalendarDatabase) {
     ["app_posts", "hashes TEXT"],
     // How many times more was added to a send (each one shows as new again).
     ["app_posts", "rev INTEGER"],
+    // Scrambled marks of the schedules on a device, and of the ones in a post (see app/schedule-marks.ts).
+    ["app_devices", "have TEXT"],
+    ["app_posts", "marks TEXT"],
   ]) {
     await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column}`).run().catch(() => undefined);
   }
@@ -319,6 +323,42 @@ async function saveCrewShifts(db: CalendarDatabase, sender: string, body: Body) 
   if (merged !== JSON.stringify(shifts)) await setSetting(db, "crew_shifts", merged);
 }
 
+/* ---------- who already has a schedule ---------- */
+
+function parseHave(value: string | null | undefined): HaveWeek[] {
+  try {
+    const weeks = JSON.parse(value ?? "[]");
+    return Array.isArray(weeks) ? weeks : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveHave(db: CalendarDatabase, deviceId: string, body: Body) {
+  if (!Array.isArray(body.have)) return;
+  const row = await db.prepare("SELECT have FROM app_devices WHERE id = ?1").bind(deviceId).first<{ have: string | null }>();
+  const sent = cleanWeeks(body.have).map(({ from, hash, marks, mine }) => ({ from, hash, marks, ...(mine ? { mine } : {}) }));
+  const next = JSON.stringify(rememberOld(parseHave(row?.have), sent));
+  if (next !== row?.have) await db.prepare("UPDATE app_devices SET have = ?2 WHERE id = ?1").bind(deviceId, next).run();
+}
+
+/** Schedules on any of someone's devices. */
+async function haveOf(db: CalendarDatabase, personId: string) {
+  const rows = await db.prepare("SELECT have FROM app_devices WHERE person_id = ?1 AND have IS NOT NULL").bind(personId).all<{ have: string }>();
+  return (rows.results ?? []).flatMap((row) => parseHave(row.have));
+}
+
+type PostMarks = { weeks: SentWeek[]; extras: string[] };
+const postMarks = (body: Body): PostMarks | null => {
+  const weeks = cleanWeeks(body.weeks);
+  return weeks.length
+    ? { weeks, extras: Array.isArray(body.extras) ? body.extras.slice(0, 3).map((extra) => clean(extra, 40)).filter(Boolean) : [] }
+    : null;
+};
+/** What a post is to someone, or null when they already have what's in it. */
+const newsText = (have: HaveWeek[], marks: PostMarks | null, what: string) =>
+  marks ? newsFor(have, marks.weeks, marks.extras) : what;
+
 async function log(db: CalendarDatabase, kind: string, person: { id: string; name: string }, model: string) {
   await db.prepare("INSERT INTO app_log (id, kind, person_id, name, model, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
     .bind(newId(), kind, person.id, person.name, model || null, Date.now()).run();
@@ -415,10 +455,12 @@ async function view(db: CalendarDatabase, me: Me) {
     key.wrapped = device.wrapped_key;
   }
 
-  const posts = await db.prepare(`SELECT id, person_id, share_id, from_name, what, kind, recipients, rev, created_at, expires_at
+  const posts = await db.prepare(`SELECT id, person_id, share_id, from_name, what, kind, recipients, rev, marks, created_at, expires_at
       FROM app_posts WHERE expires_at > ?1 AND (kind IS NULL OR kind != 'self') ORDER BY created_at DESC LIMIT 80`)
     .bind(now).all<{ id: string; person_id: string; share_id: string; from_name: string; what: string; kind: string | null;
-      recipients: string | null; rev: number | null; created_at: number; expires_at: number }>();
+      recipients: string | null; rev: number | null; marks: string | null; created_at: number; expires_at: number }>();
+
+  const have = (posts.results ?? []).some((post) => post.marks && post.person_id !== person.id) ? await haveOf(db, person.id) : [];
 
   // Schedules you imported on your other phones (only you see these).
   // The newest 60 (oldest first), and every schedule any of them carries, so a device never sends one again.
@@ -450,12 +492,15 @@ async function view(db: CalendarDatabase, me: Me) {
       const recipients = recipientsOf(post.recipients);
       const mine = post.person_id === person.id;
       if (recipients && !mine && !recipients.includes(person.id)) return [];
+      // A copy of what you already have isn't shown.
+      const what = mine || !post.marks ? post.what : newsText(have, JSON.parse(post.marks) as PostMarks, post.what);
+      if (!what) return [];
       return [{
         id: post.id,
         kind: post.kind ?? "share",
         shareId: post.share_id,
         from: post.from_name,
-        what: post.what,
+        what,
         mine,
         direct: Boolean(recipients),
         to: recipients && mine ? recipients.map((id) => nameOf.get(id) ?? "Someone who left") : undefined,
@@ -549,6 +594,7 @@ async function sync(request: Request, db: CalendarDatabase, env: PushEnvironment
     await remember(request, db, known.device.id, body);
     await mergeRoster(db, body);
     await saveCrewShifts(db, known.person.id, body);
+    await saveHave(db, known.device.id, body);
     await syncState(db, known.person, body.state);
     await ensureOwner(db);
     // The team key. A phone proves it has it with a hash of it (proof); the
@@ -783,22 +829,29 @@ async function post(request: Request, db: CalendarDatabase, env: PushEnvironment
   // as long as it's to the same people and nobody's cleared it yet. Otherwise nothing's sent and
   // the app sends it as a new one.
   if (!swap && typeof body.amend === "string" && ID.test(body.amend)) {
-    const amended = await amendPost(db, env, me.person, body.amend, recipients, shareId, what, share.expires_at);
+    const amended = await amendPost(db, env, me.person, body.amend, recipients, shareId, what, share.expires_at, postMarks(body));
     return json(request, amended ?? { amended: false }, amended ? 200 : 409);
   }
   const id = newId();
-  await db.prepare(`INSERT INTO app_posts (id, person_id, share_id, from_name, what, kind, recipients, created_at, expires_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`)
+  const marks = swap ? null : postMarks(body);
+  await db.prepare(`INSERT INTO app_posts (id, person_id, share_id, from_name, what, kind, recipients, created_at, expires_at, marks)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`)
     .bind(id, me.person.id, shareId, me.person.name, what, swap ? "swap" : null,
-      recipients ? JSON.stringify(recipients) : null, Date.now(), share.expires_at)
+      recipients ? JSON.stringify(recipients) : null, Date.now(), share.expires_at, marks ? JSON.stringify(marks) : null)
     .run();
   const first = me.person.name.split(" ")[0];
-  const message = swap ? `${first} wants to swap shifts` : recipients ? `${first} sent you ${what}` : `${first} shared ${what}`;
   let notified = 0;
+  let had = 0;
   for (const personId of recipients ?? [...ids].filter((other) => other !== me.person.id)) {
+    const news = marks ? newsText(await haveOf(db, personId), marks, what) : what;
+    if (!news) {
+      had += 1;
+      continue;
+    }
+    const message = swap ? `${first} wants to swap shifts` : `${first} ${recipients ? "sent you" : "shared"} ${news}`;
     notified += await ping(db, env, { personId }, message, `post-${id}`, `post:${id}`);
   }
-  return json(request, { id, notified, to: recipients?.length ?? null }, 201);
+  return json(request, { id, notified, had, to: recipients?.length ?? null }, 201);
 }
 
 /** Puts a new share (everything sent before plus what's added) into an earlier post; null if it can't. */
@@ -811,6 +864,7 @@ async function amendPost(
   shareId: string,
   what: string,
   expiresAt: number,
+  marks: PostMarks | null,
 ) {
   const now = Date.now();
   const earlier = await db.prepare(`SELECT id, recipients FROM app_posts
@@ -824,14 +878,21 @@ async function amendPost(
     .all<{ id: string; synced_state: string | null }>();
   const to = (people.results ?? []).filter((row) => row.id !== me.id && (!recipients || recipients.includes(row.id)));
   if (to.some((row) => readState(row.synced_state).dismissed.includes(postId))) return null;
-  await db.prepare(`UPDATE app_posts SET share_id = ?2, what = ?3, expires_at = ?4, created_at = ?5, rev = COALESCE(rev, 0) + 1
-      WHERE id = ?1`).bind(postId, shareId, what, expiresAt, now).run();
+  await db.prepare(`UPDATE app_posts SET share_id = ?2, what = ?3, expires_at = ?4, created_at = ?5, marks = ?6, rev = COALESCE(rev, 0) + 1
+      WHERE id = ?1`).bind(postId, shareId, what, expiresAt, now, marks ? JSON.stringify(marks) : null).run();
   // The same tag: on their phone the notification is replaced, not added to.
   const first = me.name.split(" ")[0];
-  const message = recipients ? `${first} sent you ${what}` : `${first} shared ${what}`;
   let notified = 0;
-  for (const row of to) notified += await ping(db, env, { personId: row.id }, message, `post-${postId}`, `post:${postId}`);
-  return { id: postId, notified, to: recipients?.length ?? null, amended: true };
+  let had = 0;
+  for (const row of to) {
+    const news = marks ? newsText(await haveOf(db, row.id), marks, what) : what;
+    if (!news) {
+      had += 1;
+      continue;
+    }
+    notified += await ping(db, env, { personId: row.id }, `${first} ${recipients ? "sent you" : "shared"} ${news}`, `post-${postId}`, `post:${postId}`);
+  }
+  return { id: postId, notified, had, to: recipients?.length ?? null, amended: true };
 }
 
 /* ---------- names ---------- */

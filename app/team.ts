@@ -6,6 +6,7 @@
 import type { SharePackage } from "./share-data.ts";
 import { uploadShare } from "./share-link.ts";
 import { sendPost } from "./people.ts";
+import { scramble, type SentWeek } from "./schedule-marks.ts";
 
 export type TeamPerson = { id: string; name: string };
 
@@ -86,9 +87,12 @@ export function saveSeenPosts(ids: string[]) {
  * Encrypts with the team key, uploads, and tells everyone, or only the
  * picked people (`to`: person ids). Those with notifications on get a push.
  */
-export async function postToTeam(service: string, team: Team, share: SharePackage, what: string, to?: string[], amend?: string) {
+export async function postToTeam(service: string, team: Team, share: SharePackage, what: string, to?: string[], amend?: string, weeks: SentWeek[] = []) {
   const { id: shareId } = await uploadShare(share, { service, days: 7, key: team.key });
-  return sendPost(service, { shareId, what, ...(to?.length ? { to } : {}), ...(amend ? { amend } : {}) });
+  // Scrambled, so the server can skip people who already have these schedules without reading them.
+  const extras = [share.manifest.directory && "the directory", share.manifest.contacts && "coworker contacts"].filter(Boolean) as string[];
+  const marks = await Promise.all(weeks.map((week) => scramble(week, team.key)));
+  return sendPost(service, { shareId, what, weeks: marks, extras, ...(to?.length ? { to } : {}), ...(amend ? { amend } : {}) });
 }
 
 /** Sends a swap request to one person inside the app (the swap is registered first). */
